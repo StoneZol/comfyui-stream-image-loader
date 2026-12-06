@@ -107,8 +107,8 @@ function showInfo() {
       <p><code>keep_in_memory</code> ON (default): image bytes stay in a 512 MB server cache. Nothing is written to <code>input/</code>. Select the image again after a server restart or cache eviction.</p>
       <p>OFF: each upload is saved under <code>input/</code>, registered in Assets, and remains available after restart. Existing files are never overwritten.</p>
       <h3>Filename pattern</h3>
-      <p>Used when storage is OFF. Tokens: <code>{date}</code>, <code>{time}</code>, <code>{datetime}</code>, <code>{name}</code>, <code>{stem}</code>, <code>{ext}</code>, <code>{counter}</code>. Date tokens support formats such as <code>{date:%Y-%m-%d}</code>. Use <code>/</code> for subfolders.</p>
-      <p>Default: <code>{date}/{stem}_{counter}</code>. After changing the pattern, choose the image again to apply it.</p>
+      <p>Used when storage is OFF. Tokens: <code>{date}</code>, <code>{time}</code>, <code>{datetime}</code>, <code>{name}</code>, <code>{stem}</code>, <code>{ext}</code>, <code>{counter}</code>. For <code>portrait.webp</code>, name is <code>portrait.webp</code>, stem is <code>portrait</code>, and ext is <code>webp</code>. Date tokens support formats such as <code>{date:%Y-%m-%d}</code>. Use <code>/</code> for subfolders.</p>
+      <p>Default: <code>{date}/{stem}_{counter}</code>. Prefer <code>{stem}</code> in filenames because the original extension is appended automatically. After changing the pattern, choose the image again to apply it.</p>
       <h3>Controls</h3>
       <p><b>Choose image</b> uploads a file. With this node selected, <b>Ctrl+V</b> pastes an image from the clipboard.</p>
       <p><b>Open Input Folder</b> opens the saved image's folder. For an in-memory image or an empty node, it opens the root <code>input/</code> folder on the ComfyUI machine.</p>
@@ -237,8 +237,6 @@ app.registerExtension({
 
       const upload = async (file) => {
         const currentUpload = ++uploadNumber;
-        const button = widget(this, "Choose image");
-        if (button) button.name = "Uploading…";
         try {
           const form = new FormData();
           form.append("image", file);
@@ -257,10 +255,8 @@ app.registerExtension({
               detail: { phase: "full", created: 1 },
             }));
           }
-          if (button) button.name = payload.name;
         } catch (error) {
           if (currentUpload !== uploadNumber) return;
-          if (button) button.name = "Choose image";
           window.alert(`Stream Image Loader: ${error.message}`);
         }
       };
