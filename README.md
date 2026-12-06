@@ -14,6 +14,8 @@ Saved uploads appear in the input Assets list immediately. With this node select
 
 **Open Input Folder** opens the selected saved image's subfolder. If the image is in memory or no image is selected, it opens the root `input/` directory. **Info** explains storage modes, filename tokens, and controls inside the node.
 
+The native **Open in MaskEditor | Image Canvas** action works with this node. ComfyUI's MaskEditor saves four edited layers under `input/` (sometimes in a subfolder). With `keep_in_memory` on, the edited result is copied to the server's memory cache. When a new image replaces it in this node, its four editor files are removed. Reopen the MaskEditor before replacing the image if you want to keep editing that mask.
+
 In-memory images remain available for repeated queue runs while the server keeps them in its bounded upload cache (512 MB). After a server restart or cache eviction, select the image again. Saved images remain in `input/` and can be used after restart. Changing the switch reuploads the currently selected image. After editing the filename pattern, choose the image again to use the new pattern. A saved copy already written to disk stays there.
 
 Install this directory in `ComfyUI/custom_nodes/`, install `requirements.txt` in the same Python environment as ComfyUI, restart ComfyUI, and add **image → Stream Image Loader**. PyTorch and aiohttp come from ComfyUI.

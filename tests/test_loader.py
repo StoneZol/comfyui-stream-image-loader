@@ -48,12 +48,13 @@ class LoaderTests(unittest.TestCase):
 
     def test_memory_load_does_not_write_input(self):
         data = self.image_bytes()
+        before = set(Path(self.temp.name).rglob("*"))
         ref = "memory:" + self.store.put(data)
         image, mask = self.nodes.StreamImageLoader().load_image(True, "", ref)
         self.assertEqual(tuple(image.shape), (1, 3, 4, 3))
         self.assertEqual(tuple(mask.shape), (1, 3, 4))
         self.assertAlmostEqual(mask[0, 0, 0].item(), 1 - 128 / 255, places=5)
-        self.assertEqual(list(Path(self.temp.name).rglob("*")), [])
+        self.assertEqual(set(Path(self.temp.name).rglob("*")), before)
 
     def test_saved_names_are_unique_and_reusable(self):
         data = self.image_bytes()
@@ -95,6 +96,78 @@ class LoaderTests(unittest.TestCase):
             self.assertEqual(response["content_type"], "image/png")
         invalid = finish(self.routes.preview(types.SimpleNamespace(query={"ref": "file:../escape.png"})))
         self.assertEqual(invalid["status"], 404)
+
+        for channel in ("rgb", "a"):
+            request = types.SimpleNamespace(query={"ref": memory_ref, "channel": channel})
+            response = finish(self.routes.preview(request))
+            with Image.open(io.BytesIO(response["body"])) as image:
+                self.assertEqual(image.size, (4, 3))
+                if channel == "rgb":
+                    self.assertEqual(image.mode, "RGB")
+                else:
+                    self.assertEqual(image.getchannel("A").getpixel((0, 0)), 128)
+
+    def test_mask_editor_result_loads_from_clipspace(self):
+        original = io.BytesIO()
+        Image.new("RGB", (4, 3), (255, 0, 0)).save(original, format="PNG")
+        original_ref = "memory:" + self.store.put(original.getvalue())
+        relative = "clipspace-painted-masked-123.png"
+        (Path(self.temp.name) / relative).write_bytes(self.image_bytes())
+        annotated = relative + " [input]"
+        self.assertEqual(self.nodes.StreamImageLoader.IS_CHANGED(True, "", original_ref, annotated), "file:" + relative)
+        self.assertTrue(self.nodes.StreamImageLoader.VALIDATE_INPUTS(False, "", original_ref, annotated))
+        image, mask = self.nodes.StreamImageLoader().load_image(False, "", original_ref, annotated)
+        self.assertEqual(tuple(image.shape), (1, 3, 4, 3))
+        self.assertAlmostEqual(mask[0, 0, 0].item(), 1 - 128 / 255, places=5)
+        self.assertAlmostEqual(image[0, 0, 0, 0].item(), 1.0, places=5)
+
+        nested = self.routes._save(self.image_bytes(), relative, "clipspace/{name}")
+        _, nested_mask = self.nodes.StreamImageLoader().load_image(False, "", original_ref, nested)
+        self.assertAlmostEqual(nested_mask[0, 0, 0].item(), 1 - 128 / 255, places=5)
+
+    def test_mask_editor_adoption_and_cleanup(self):
+        root = Path(self.temp.name)
+        names = [f"clipspace-{layer}-456.png" for layer in ("mask", "paint", "painted", "painted-masked")]
+        for name in names:
+            (root / name).write_bytes(self.image_bytes())
+        unrelated = root / "clipspace-mask-789.png"
+        unrelated.write_bytes(self.image_bytes())
+
+        class Request:
+            async def json(self):
+                return {"image": names[-1]}
+
+        def finish(coroutine):
+            try:
+                coroutine.send(None)
+            except StopIteration as result:
+                return result.value
+            self.fail("MaskEditor route unexpectedly yielded")
+
+        response, status = finish(self.routes.adopt_mask(Request()))
+        self.assertEqual(status, 200)
+        ref = response["ref"]
+        self.assertTrue(ref.startswith("memory:"))
+        self.assertEqual(self.nodes.StreamImageLoader.IS_CHANGED(True, "", ref, names[-1] + " [input]"), ref)
+        image, mask = self.nodes.StreamImageLoader().load_image(True, "", ref, names[-1] + " [input]")
+        self.assertEqual(tuple(image.shape), (1, 3, 4, 3))
+        self.assertAlmostEqual(mask[0, 0, 0].item(), 1 - 128 / 255, places=5)
+
+        response, status = finish(self.routes.release_mask(Request()))
+        self.assertEqual(status, 200)
+        self.assertEqual(response["deleted"], 4)
+        self.assertTrue(all(not (root / name).exists() for name in names))
+        self.assertTrue(unrelated.exists())
+        _, mask = self.nodes.StreamImageLoader().load_image(True, "", ref, "")
+        self.assertAlmostEqual(mask[0, 0, 0].item(), 1 - 128 / 255, places=5)
+
+        class InvalidRequest:
+            async def json(self):
+                return {"image": "../clipspace-painted-masked-789.png"}
+
+        response, status = finish(self.routes.release_mask(InvalidRequest()))
+        self.assertEqual(status, 400)
+        self.assertTrue(unrelated.exists())
 
     def test_saved_upload_registers_input_asset(self):
         data = self.image_bytes()

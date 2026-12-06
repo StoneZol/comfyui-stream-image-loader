@@ -19,6 +19,7 @@ from .nodes import _saved_path
 
 _SAFE = re.compile(r"[^\w .()-]+", re.UNICODE)
 _TOKEN = re.compile(r"\{(date|time|datetime|name|stem|ext|counter)(?::([^{}]*))?\}")
+_EDITOR_NAME = re.compile(r"clipspace-painted-masked-(\d+(?: \(\d+\))?)\.png")
 _logger = logging.getLogger(__name__)
 
 
@@ -37,6 +38,16 @@ def _folder_for_ref(ref: str) -> Path:
     if not ref or ref.startswith("memory:"):
         return root
     raise ValueError("Invalid image reference")
+
+
+def _editor_files(relative: str) -> list[Path]:
+    path = _saved_path(relative)
+    match = _EDITOR_NAME.fullmatch(path.name)
+    if not match:
+        raise ValueError("Invalid MaskEditor image")
+    suffix = match.group(1)
+    return [path.parent / f"clipspace-{layer}-{suffix}.png" for layer in
+            ("mask", "paint", "painted", "painted-masked")]
 
 
 def _open_folder(path: Path) -> None:
@@ -170,10 +181,56 @@ async def preview(request):
         return web.Response(status=400, text="Invalid image reference")
     try:
         with Image.open(io.BytesIO(data)) as image:
-            media_type = Image.MIME.get(image.format, "application/octet-stream")
+            channel = request.query.get("channel")
+            if channel in {"rgb", "a"}:
+                result = io.BytesIO()
+                if channel == "rgb":
+                    image.convert("RGB").save(result, format="PNG")
+                else:
+                    rgba = image.convert("RGBA")
+                    alpha = Image.new("RGBA", rgba.size)
+                    alpha.putalpha(rgba.getchannel("A"))
+                    alpha.save(result, format="PNG")
+                data = result.getvalue()
+                media_type = "image/png"
+            else:
+                media_type = Image.MIME.get(image.format, "application/octet-stream")
     except (UnidentifiedImageError, OSError):
         return web.Response(status=400, text="Invalid image")
     return web.Response(body=data, content_type=media_type, headers={"Cache-Control": "no-store"})
+
+
+@PromptServer.instance.routes.post("/stream_image_loader/adopt_mask")
+async def adopt_mask(request):
+    try:
+        body = await request.json()
+        relative = str(body.get("image", ""))
+        path = _editor_files(relative)[-1]
+        if path.stat().st_size > MAX_UPLOAD:
+            return web.json_response({"error": "Edited image exceeds 50 MB"}, status=413)
+        data = path.read_bytes()
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > 64_000_000:
+                return web.json_response({"error": "Edited image exceeds 64 megapixels"}, status=400)
+            image.verify()
+        return web.json_response({"ref": "memory:" + put(data, source=relative)})
+    except (ValueError, FileNotFoundError, UnidentifiedImageError, OSError) as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+
+
+@PromptServer.instance.routes.post("/stream_image_loader/release_mask")
+async def release_mask(request):
+    try:
+        body = await request.json()
+        paths = _editor_files(str(body.get("image", "")))
+        deleted = 0
+        for path in paths:
+            if path.is_file():
+                path.unlink()
+                deleted += 1
+        return web.json_response({"deleted": deleted})
+    except (ValueError, OSError) as exc:
+        return web.json_response({"error": str(exc)}, status=400)
 
 
 @PromptServer.instance.routes.post("/stream_image_loader/open_folder")

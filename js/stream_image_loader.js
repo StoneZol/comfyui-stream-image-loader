@@ -9,6 +9,32 @@ function widget(node, name) {
   return node.widgets?.find((item) => item.name === name);
 }
 
+function maskEditorPath(value) {
+  if (typeof value !== "string") return null;
+  const path = value.trim().replace(/\s*\[input\]$/, "").replaceAll("\\", "/");
+  return /^(?:[^/]+\/)*clipspace-painted-masked-[^/]+\.png$/.test(path) ? path : null;
+}
+
+function clearNativePreview(node) {
+  node.images = undefined;
+  if (app.nodeOutputs?.[node.id]) {
+    const outputs = { ...app.nodeOutputs };
+    delete outputs[node.id];
+    app.nodeOutputs = outputs;
+  }
+}
+
+async function postEditorAction(action, image) {
+  const response = await api.fetchApi(`/stream_image_loader/${action}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ image }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || `MaskEditor ${action} failed`);
+  return result;
+}
+
 function clipboardImage(event) {
   const file = [...(event.clipboardData?.files || [])].find((item) => item.type.startsWith("image/"));
   if (file) return file;
@@ -75,6 +101,9 @@ function ensureStyles() {
     .lg-node-widgets div:has(> .stream-image-preview) {
       flex-direction: column;
     }
+    .lg-node[data-node-type="${NODE}"] [data-media-region]:has(.lg-node-content) {
+      display: none !important;
+    }
     .stream-image-info-overlay {
       position: fixed; inset: 0; z-index: 10000; background: rgba(0,0,0,.45);
       display: flex; align-items: center; justify-content: center;
@@ -104,7 +133,7 @@ function showInfo() {
       <button class="stream-image-info-close" type="button" title="Close">×</button>
       <h2>Stream Image Loader</h2>
       <h3>Storage</h3>
-      <p><code>keep_in_memory</code> ON (default): image bytes stay in a 512 MB server cache. Nothing is written to <code>input/</code>. Select the image again after a server restart or cache eviction.</p>
+      <p><code>keep_in_memory</code> ON (default): image bytes stay in a 512 MB server cache. A MaskEditor save creates temporary files in <code>input/</code>; this node also keeps the edited result in memory and removes those files when you replace the image. Select the image again after a server restart or cache eviction.</p>
       <p>OFF: each upload is saved under <code>input/</code>, registered in Assets, and remains available after restart. Existing files are never overwritten.</p>
       <h3>Filename pattern</h3>
       <p>Used when storage is OFF. Tokens: <code>{date}</code>, <code>{time}</code>, <code>{datetime}</code>, <code>{name}</code>, <code>{stem}</code>, <code>{ext}</code>, <code>{counter}</code>. For <code>portrait.webp</code>, name is <code>portrait.webp</code>, stem is <code>portrait</code>, and ext is <code>webp</code>. Date tokens support formats such as <code>{date:%Y-%m-%d}</code>. Use <code>/</code> for subfolders.</p>
@@ -112,6 +141,8 @@ function showInfo() {
       <h3>Controls</h3>
       <p><b>Choose image</b> uploads a file. With this node selected, <b>Ctrl+V</b> pastes an image from the clipboard.</p>
       <p><b>Open Input Folder</b> opens the saved image's folder. For an in-memory image or an empty node, it opens the root <code>input/</code> folder on the ComfyUI machine.</p>
+      <h3>MaskEditor</h3>
+      <p>Right-click the node and choose <b>Open in MaskEditor | Image Canvas</b>. ComfyUI saves four editor layers in <code>input/</code>. With memory mode ON, the edited result is copied into memory and the four files are removed when you replace the image in this node.</p>
     </div>`;
   const close = () => {
     document.removeEventListener("keydown", onKey);
@@ -206,10 +237,17 @@ function updatePreview(node) {
     preview.image.removeAttribute("src");
     preview.image.style.display = "none";
     preview.caption.textContent = "Choose an image";
+    node.imgs = undefined;
     return;
   }
   preview.caption.textContent = "Loading preview…";
-  preview.image.src = api.apiURL(`/stream_image_loader/preview?${new URLSearchParams({ ref })}`);
+  const relative = ref.startsWith("file:") ? ref.slice(5) : "stream-image.png";
+  const parts = relative.split("/");
+  const filename = parts.pop();
+  const subfolder = parts.join("/");
+  preview.image.src = api.apiURL(`/stream_image_loader/preview?${new URLSearchParams({ ref, filename, subfolder, type: "input" })}`);
+  // The native MaskEditor discovers images through node.imgs.
+  node.imgs = [preview.image];
 }
 
 app.registerExtension({
@@ -227,16 +265,57 @@ app.registerExtension({
         ref.hidden = true;
         if (ref.element) ref.element.style.display = "none";
       }
+      const editorImage = widget(this, "image");
+      let selectedFile = null;
+      let uploadNumber = 0;
+      let editorRevision = 0;
+      const adoptEditor = async (path) => {
+        const revision = ++editorRevision;
+        try {
+          const result = await postEditorAction("adopt_mask", path);
+          if (revision !== editorRevision || maskEditorPath(editorImage?.value) !== path) return;
+          if (!widget(this, "keep_in_memory")?.value) return;
+          ref.value = result.ref;
+          clearNativePreview(this);
+          updatePreview(this);
+        } catch (error) {
+          if (revision !== editorRevision) return;
+          widget(this, "keep_in_memory").value = false;
+          window.alert(`Stream Image Loader: ${error.message}`);
+        }
+      };
+      if (editorImage) {
+        editorImage.hidden = true;
+        if (editorImage.element) editorImage.element.style.display = "none";
+        const previous = editorImage.callback;
+        editorImage.callback = (value, ...args) => {
+          previous?.call(editorImage, value, ...args);
+          const path = maskEditorPath(value);
+          if (!path) return;
+          // Native MaskEditor saved the edited image under input/.
+          ++uploadNumber;
+          ref.value = `file:${path}`;
+          selectedFile = null;
+          clearNativePreview(this);
+          updatePreview(this);
+          // MaskEditor replaces the native output after this callback returns.
+          queueMicrotask(() => { clearNativePreview(this); updatePreview(this); });
+          if (widget(this, "keep_in_memory")?.value) void adoptEditor(path);
+          api.dispatchEvent(new CustomEvent("assets.seed.completed", {
+            detail: { phase: "full", created: 1 },
+          }));
+        };
+      }
       const picker = document.createElement("input");
       picker.type = "file";
       picker.accept = "image/*";
       picker.style.display = "none";
       document.body.appendChild(picker);
-      let selectedFile = null;
-      let uploadNumber = 0;
 
       const upload = async (file) => {
         const currentUpload = ++uploadNumber;
+        const oldEditorPath = maskEditorPath(editorImage?.value);
+        const releaseOldMask = !!widget(this, "keep_in_memory")?.value && !!oldEditorPath;
         try {
           const form = new FormData();
           form.append("image", file);
@@ -246,9 +325,21 @@ app.registerExtension({
           const payload = await response.json();
           if (!response.ok) throw new Error(payload.error || `Upload failed (${response.status})`);
           if (currentUpload !== uploadNumber) return;
+          ++editorRevision;
           ref.value = payload.ref;
           selectedFile = file;
+          if (editorImage) editorImage.value = "";
+          if (this.properties) this.properties.image = "";
+          clearNativePreview(this);
           updatePreview(this);
+          if (releaseOldMask) {
+            const shared = this.graph?._nodes?.some((node) =>
+              node !== this && maskEditorPath(widget(node, "image")?.value) === oldEditorPath);
+            if (!shared) {
+              postEditorAction("release_mask", oldEditorPath).catch((error) =>
+                console.warn("[Stream Image Loader] Could not remove old MaskEditor files", error));
+            }
+          }
           if (payload.ref.startsWith("file:")) {
             // Same refresh path the frontend uses after a native input upload.
             api.dispatchEvent(new CustomEvent("assets.seed.completed", {
@@ -282,8 +373,21 @@ app.registerExtension({
         mode.callback = (...values) => {
           previous?.apply(mode, values);
           if (selectedFile) upload(selectedFile);
+          else {
+            const path = maskEditorPath(editorImage?.value);
+            if (path) {
+              if (mode.value) void adoptEditor(path);
+              else {
+                ++editorRevision;
+                ref.value = `file:${path}`;
+                updatePreview(this);
+              }
+            }
+          }
         };
       }
+
+      this._streamAdoptEditor = adoptEditor;
 
       const oldRemoved = this.onRemoved;
       this.onRemoved = (...values) => {
@@ -297,6 +401,12 @@ app.registerExtension({
     const originalConfigure = nodeType.prototype.onConfigure;
     nodeType.prototype.onConfigure = function (...args) {
       const result = originalConfigure?.apply(this, args);
+      const path = maskEditorPath(widget(this, "image")?.value);
+      if (path) {
+        widget(this, "image_ref").value = `file:${path}`;
+        if (widget(this, "keep_in_memory")?.value) void this._streamAdoptEditor?.(path);
+      }
+      clearNativePreview(this);
       queueMicrotask(() => updatePreview(this));
       return result;
     };

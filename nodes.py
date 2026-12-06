@@ -1,6 +1,7 @@
 """Image loader with optional disk-free uploads."""
 
 import io
+import re
 from pathlib import Path
 
 import folder_paths
@@ -8,7 +9,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageOps, ImageSequence
 
-from .store import get
+from .store import get, source_of
 
 
 class StreamImageLoader:
@@ -24,14 +25,16 @@ class StreamImageLoader:
             "keep_in_memory": ("BOOLEAN", {"default": True, "tooltip": "ON: no file in input/. Re-select after a server restart. OFF: save in input/."}),
             "filename_pattern": ("STRING", {"default": "{date}/{stem}_{counter}", "tooltip": "Used when saving. Tokens: {date}, {time}, {datetime}, {name}, {stem}, {ext}, {counter}. / creates subfolders."}),
             "image_ref": ("STRING", {"default": "", "tooltip": "Set by the Choose Image button."}),
+            "image": ("STRING", {"default": "", "tooltip": "Used by ComfyUI's MaskEditor."}),
         }}
 
     @classmethod
-    def IS_CHANGED(cls, keep_in_memory, filename_pattern, image_ref):
-        return image_ref
+    def IS_CHANGED(cls, keep_in_memory, filename_pattern, image_ref, image=""):
+        return _effective_ref(keep_in_memory, image_ref, image)
 
     @classmethod
-    def VALIDATE_INPUTS(cls, keep_in_memory, filename_pattern, image_ref):
+    def VALIDATE_INPUTS(cls, keep_in_memory, filename_pattern, image_ref, image=""):
+        image_ref = _effective_ref(keep_in_memory, image_ref, image)
         if not image_ref:
             return "Choose an image first"
         if image_ref.startswith("memory:"):
@@ -43,7 +46,8 @@ class StreamImageLoader:
                 return "Invalid saved image path"
         return "Invalid image reference"
 
-    def load_image(self, keep_in_memory, filename_pattern, image_ref):
+    def load_image(self, keep_in_memory, filename_pattern, image_ref, image=""):
+        image_ref = _effective_ref(keep_in_memory, image_ref, image)
         if image_ref.startswith("memory:"):
             data = get(image_ref[7:])
             if data is None:
@@ -73,6 +77,19 @@ class StreamImageLoader:
         if not images:
             raise ValueError("Image contains no supported frames")
         return torch.cat(images), torch.cat(masks)
+
+
+def _effective_ref(keep_in_memory: bool, image_ref: str, image: str) -> str:
+    # MaskEditor writes the edited image to its `image` widget. Its files can be
+    # in input/ directly or in a subfolder, depending on the ComfyUI version.
+    if isinstance(image, str):
+        path = re.sub(r"\s*\[input\]$", "", image.strip()).replace("\\", "/")
+        if re.fullmatch(r"(?:[^/]+/)*clipspace-painted-masked-[^/]+\.png", path):
+            if (keep_in_memory and image_ref.startswith("memory:")
+                    and source_of(image_ref[7:]) == path):
+                return image_ref
+            return f"file:{path}"
+    return image_ref
 
 
 def _saved_path(relative: str) -> Path:
