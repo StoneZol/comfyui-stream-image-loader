@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-stream-image-loader"
 description = "ComfyUI image loader with in-memory uploads by default and optional organized saves to input/."
-version = "0.1.0"
+version = "1.0.0"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [

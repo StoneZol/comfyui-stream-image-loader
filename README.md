@@ -1,8 +1,20 @@
 # Stream Image Loader
 
-![Store banner](docs/img/prev.png)
-
 ComfyUI image loader with `IMAGE` and `MASK` outputs. Its `keep_in_memory` switch is **on by default**. Use **Choose image** to upload; this path does not write the file to ComfyUI's `input/` directory.
+
+## What the switch does
+
+With `keep_in_memory` **off**, the upload is saved under `input/` and appears in **Assets → Imported**.
+
+![Saved upload in Assets with keep_in_memory off](docs/1.0.0/0.png)
+
+With `keep_in_memory` **on**, a newly chosen image stays in the server's memory cache. In this example, the new image is a screenshot of the first step; the original saved image remains in Assets.
+
+![New image loaded in memory while the previously saved asset remains](docs/1.0.0/1.png)
+
+The dated subfolder under `input/` still contains only the image saved in the first step. Switching to memory mode does not delete files that were already saved.
+
+![Input folder showing the previously saved image without an extra copy](docs/1.0.0/2.png)
 
 The image preview appears inside the node in ComfyUI Nodes 2.0. It also reloads from the image reference when a workflow is reopened while that image is still available.
 
@@ -11,6 +23,10 @@ Turn the switch off to save the uploaded image under `input/`. `filename_pattern
 For `portrait.webp`, `{name}` is `portrait.webp`, `{stem}` is `portrait`, and `{ext}` is `webp`. The original file extension is appended automatically when saving, so `{stem}` is usually the useful token in a filename mask.
 
 Saved uploads appear in the input Assets list immediately. With this node selected, `Ctrl+V` pastes a clipboard image into the node using its current storage mode.
+
+To make pasted images create this node instead of ComfyUI's **Load Image**, enable **Use Stream Image Loader for pasted images** under **Settings → OTHER → Stream Image Loader**. The setting is off by default and affects image pastes onto the canvas; choosing **Load Image** manually remains available.
+
+![ComfyUI setting that creates Stream Image Loader for pasted images](docs/1.0.0/3.png)
 
 **Open Input Folder** opens the selected saved image's subfolder. If the image is in memory or no image is selected, it opens the root `input/` directory. **Info** explains storage modes, filename tokens, and controls inside the node.
 

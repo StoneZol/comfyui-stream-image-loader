@@ -2,6 +2,7 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
 const NODE = "StreamImageLoader";
+const REPLACE_PASTE_SETTING = "StreamImageLoader.ReplacePastedImages";
 const PREVIEW_WIDGET = "stream_image_preview";
 const PREVIEW_MIN_HEIGHT = 228;
 
@@ -49,19 +50,42 @@ function selectedStreamNode() {
   return selected.length === 1 && selected[0].type === NODE ? selected[0] : null;
 }
 
+function createStreamNodeForPaste(file) {
+  const canvas = app.canvas;
+  if (!canvas?.graph || canvas.selectOnly) return false;
+  const node = window.LiteGraph?.createNode(NODE);
+  if (!node?._streamUpload) return false;
+  node.pos = [...(canvas.graph_mouse || [100, 100])];
+  if (!canvas.graph.add(node)) return false;
+  canvas.selectItems?.([node]);
+  canvas.graph.change?.();
+  void node._streamUpload(file);
+  return true;
+}
+
 function installPasteHandler() {
   if (window.__streamImageLoaderPasteInstalled) return;
   window.__streamImageLoaderPasteInstalled = true;
   document.addEventListener("paste", (event) => {
+    if (event.defaultPrevented) return;
     const target = event.target;
     if (target instanceof Element && target.closest("input, textarea, [contenteditable='true']")) return;
     const node = selectedStreamNode();
-    if (!node?._streamUpload) return;
     const file = clipboardImage(event);
     if (!file) return;
+    if (node?._streamUpload) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void node._streamUpload(file);
+      return;
+    }
+    if (app.extensionManager?.setting?.get(REPLACE_PASTE_SETTING) !== true) return;
+    // Keep paste into another selected image node under ComfyUI's control.
+    const selected = Object.values(app.canvas?.selected_nodes || {});
+    if (selected.length === 1 && (selected[0].pasteFile || selected[0].pasteFiles)) return;
+    if (!createStreamNodeForPaste(file)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    void node._streamUpload(file);
   }, true);
 }
 
@@ -139,7 +163,7 @@ function showInfo() {
       <p>Used when storage is OFF. Tokens: <code>{date}</code>, <code>{time}</code>, <code>{datetime}</code>, <code>{name}</code>, <code>{stem}</code>, <code>{ext}</code>, <code>{counter}</code>. For <code>portrait.webp</code>, name is <code>portrait.webp</code>, stem is <code>portrait</code>, and ext is <code>webp</code>. Date tokens support formats such as <code>{date:%Y-%m-%d}</code>. Use <code>/</code> for subfolders.</p>
       <p>Default: <code>{date}/{stem}_{counter}</code>. Prefer <code>{stem}</code> in filenames because the original extension is appended automatically. After changing the pattern, choose the image again to apply it.</p>
       <h3>Controls</h3>
-      <p><b>Choose image</b> uploads a file. With this node selected, <b>Ctrl+V</b> pastes an image from the clipboard.</p>
+      <p><b>Choose image</b> uploads a file. With this node selected, <b>Ctrl+V</b> pastes an image from the clipboard. Enable <b>Use Stream Image Loader for pasted images</b> under <b>Settings → OTHER → Stream Image Loader</b> to create this node instead of Load Image when pasting onto the canvas.</p>
       <p><b>Open Input Folder</b> opens the saved image's folder. For an in-memory image or an empty node, it opens the root <code>input/</code> folder on the ComfyUI machine.</p>
       <h3>MaskEditor</h3>
       <p>Right-click the node and choose <b>Open in MaskEditor | Image Canvas</b>. ComfyUI saves four editor layers in <code>input/</code>. With memory mode ON, the edited result is copied into memory and the four files are removed when you replace the image in this node.</p>
@@ -252,6 +276,14 @@ function updatePreview(node) {
 
 app.registerExtension({
   name: "StreamImageLoader.upload",
+  settings: [{
+    id: REPLACE_PASTE_SETTING,
+    category: ["Stream Image Loader", "General"],
+    name: "Use Stream Image Loader for pasted images",
+    tooltip: "When pasting an image onto the canvas, create Stream Image Loader instead of Load Image.",
+    type: "boolean",
+    defaultValue: false,
+  }],
   setup() {
     installPasteHandler();
   },
