@@ -1,0 +1,13 @@
+# Stream Image Loader
+
+![Store banner](docs/img/prev.png)
+
+ComfyUI image loader with `IMAGE` and `MASK` outputs. Its `keep_in_memory` switch is **on by default**. Use **Choose image** to upload; this path does not write the file to ComfyUI's `input/` directory.
+
+Turn the switch off to save the uploaded image under `input/`. `filename_pattern` supports `{date}`, `{time}`, `{datetime}`, `{name}`, `{stem}`, `{ext}`, and `{counter}`. Date tokens accept `strftime` formats, such as `{date:%Y-%m-%d}`. Slashes create subfolders. The default is `{date}/{stem}_{counter}`. Existing files are never overwritten.
+
+In-memory images remain available for repeated queue runs while the server keeps them in its bounded upload cache (512 MB). After a server restart or cache eviction, select the image again. Saved images remain in `input/` and can be used after restart. Changing the switch reuploads the currently selected image. After editing the filename pattern, choose the image again to use the new pattern. A saved copy already written to disk stays there.
+
+Install this directory in `ComfyUI/custom_nodes/`, install `requirements.txt` in the same Python environment as ComfyUI, restart ComfyUI, and add **image → Stream Image Loader**. PyTorch and aiohttp come from ComfyUI.
+
+Uploads through the ordinary **Load Image** node still use ComfyUI's regular disk-writing endpoint; this behavior applies only to **Stream Image Loader**.
