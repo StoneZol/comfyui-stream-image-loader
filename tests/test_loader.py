@@ -68,6 +68,15 @@ class LoaderTests(unittest.TestCase):
         result = self.nodes.StreamImageLoader.VALIDATE_INPUTS(False, "", "file:../outside.png")
         self.assertEqual(result, "Invalid saved image path")
 
+    def test_open_folder_targets_saved_subfolder_or_input_root(self):
+        root = Path(self.temp.name).resolve()
+        relative = self.routes._save(self.image_bytes(), "folder.png", "open-target/{stem}")
+        self.assertEqual(self.routes._folder_for_ref("file:" + relative), root / "open-target")
+        self.assertEqual(self.routes._folder_for_ref("memory:unused"), root)
+        self.assertEqual(self.routes._folder_for_ref(""), root)
+        with self.assertRaises(ValueError):
+            self.routes._folder_for_ref("file:../outside.png")
+
     def test_preview_serves_memory_and_saved_images(self):
         data = self.image_bytes()
         memory_ref = "memory:" + self.store.put(data)

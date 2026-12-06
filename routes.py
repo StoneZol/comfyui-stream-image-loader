@@ -2,7 +2,10 @@
 
 import io
 import logging
+import os
+import platform
 import re
+import subprocess
 from datetime import datetime
 from pathlib import Path
 
@@ -22,6 +25,28 @@ _logger = logging.getLogger(__name__)
 def _part(value: str) -> str:
     value = _SAFE.sub("_", value).strip(" .")
     return value[:120].rstrip(" .") or "image"
+
+
+def _folder_for_ref(ref: str) -> Path:
+    root = Path(folder_paths.get_input_directory()).resolve()
+    if ref.startswith("file:"):
+        path = _saved_path(ref[5:])
+        if not path.is_file():
+            raise FileNotFoundError("Saved input image is missing")
+        return path.parent
+    if not ref or ref.startswith("memory:"):
+        return root
+    raise ValueError("Invalid image reference")
+
+
+def _open_folder(path: Path) -> None:
+    system = platform.system()
+    if system == "Windows":
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    elif system == "Darwin":
+        subprocess.Popen(["open", str(path)], close_fds=True)
+    else:
+        subprocess.Popen(["xdg-open", str(path)], close_fds=True)
 
 
 def _save(data: bytes, original: str, pattern: str) -> str:
@@ -149,3 +174,15 @@ async def preview(request):
     except (UnidentifiedImageError, OSError):
         return web.Response(status=400, text="Invalid image")
     return web.Response(body=data, content_type=media_type, headers={"Cache-Control": "no-store"})
+
+
+@PromptServer.instance.routes.post("/stream_image_loader/open_folder")
+async def open_input_folder(request):
+    try:
+        body = await request.json()
+        folder = _folder_for_ref(str(body.get("image_ref", "")))
+        if body.get("open") is True:
+            _open_folder(folder)
+        return web.json_response({"ok": True, "folder": str(folder)})
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)

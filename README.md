@@ -10,6 +10,8 @@ Turn the switch off to save the uploaded image under `input/`. `filename_pattern
 
 Saved uploads appear in the input Assets list immediately. With this node selected, `Ctrl+V` pastes a clipboard image into the node using its current storage mode.
 
+**Open Input Folder** opens the selected saved image's subfolder. If the image is in memory or no image is selected, it opens the root `input/` directory. **Info** explains storage modes, filename tokens, and controls inside the node.
+
 In-memory images remain available for repeated queue runs while the server keeps them in its bounded upload cache (512 MB). After a server restart or cache eviction, select the image again. Saved images remain in `input/` and can be used after restart. Changing the switch reuploads the currently selected image. After editing the filename pattern, choose the image again to use the new pattern. A saved copy already written to disk stays there.
 
 Install this directory in `ComfyUI/custom_nodes/`, install `requirements.txt` in the same Python environment as ComfyUI, restart ComfyUI, and add **image → Stream Image Loader**. PyTorch and aiohttp come from ComfyUI.

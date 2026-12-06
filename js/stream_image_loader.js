@@ -75,8 +75,82 @@ function ensureStyles() {
     .lg-node-widgets div:has(> .stream-image-preview) {
       flex-direction: column;
     }
+    .stream-image-info-overlay {
+      position: fixed; inset: 0; z-index: 10000; background: rgba(0,0,0,.45);
+      display: flex; align-items: center; justify-content: center;
+    }
+    .stream-image-info-modal {
+      width: min(560px, calc(100vw - 32px)); max-height: 80vh; overflow: auto;
+      box-sizing: border-box; padding: 18px; border-radius: 8px;
+      background: var(--comfy-menu-bg, #202020); color: var(--fg-color, #eee);
+      border: 1px solid var(--border-color, #444); font-size: 13px; line-height: 1.5;
+      box-shadow: 0 12px 40px rgba(0,0,0,.4);
+    }
+    .stream-image-info-modal h2 { margin: 0 0 10px; font-size: 16px; }
+    .stream-image-info-modal h3 { margin: 14px 0 6px; font-size: 13px; }
+    .stream-image-info-modal p { margin: 0 0 8px; }
+    .stream-image-info-modal code { padding: 1px 4px; background: rgba(255,255,255,.08); border-radius: 3px; }
+    .stream-image-info-close { float: right; border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 19px; }
   `;
   document.head.appendChild(style);
+}
+
+function showInfo() {
+  ensureStyles();
+  const overlay = document.createElement("div");
+  overlay.className = "stream-image-info-overlay";
+  overlay.innerHTML = `
+    <div class="stream-image-info-modal" role="dialog" aria-label="Stream Image Loader info">
+      <button class="stream-image-info-close" type="button" title="Close">×</button>
+      <h2>Stream Image Loader</h2>
+      <h3>Storage</h3>
+      <p><code>keep_in_memory</code> ON (default): image bytes stay in a 512 MB server cache. Nothing is written to <code>input/</code>. Select the image again after a server restart or cache eviction.</p>
+      <p>OFF: each upload is saved under <code>input/</code>, registered in Assets, and remains available after restart. Existing files are never overwritten.</p>
+      <h3>Filename pattern</h3>
+      <p>Used when storage is OFF. Tokens: <code>{date}</code>, <code>{time}</code>, <code>{datetime}</code>, <code>{name}</code>, <code>{stem}</code>, <code>{ext}</code>, <code>{counter}</code>. Date tokens support formats such as <code>{date:%Y-%m-%d}</code>. Use <code>/</code> for subfolders.</p>
+      <p>Default: <code>{date}/{stem}_{counter}</code>. After changing the pattern, choose the image again to apply it.</p>
+      <h3>Controls</h3>
+      <p><b>Choose image</b> uploads a file. With this node selected, <b>Ctrl+V</b> pastes an image from the clipboard.</p>
+      <p><b>Open Input Folder</b> opens the saved image's folder. For an in-memory image or an empty node, it opens the root <code>input/</code> folder on the ComfyUI machine.</p>
+    </div>`;
+  const close = () => {
+    document.removeEventListener("keydown", onKey);
+    overlay.remove();
+  };
+  const onKey = (event) => { if (event.key === "Escape") close(); };
+  overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
+  overlay.querySelector(".stream-image-info-close").addEventListener("click", close);
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(overlay);
+}
+
+async function openInputFolder(node) {
+  const image_ref = widget(node, "image_ref")?.value || "";
+  const request = async (open) => {
+    const response = await api.fetchApi("/stream_image_loader/open_folder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ image_ref, open }),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.error || "Could not open input folder");
+    return result.folder;
+  };
+  try {
+    const folder = await request(false);
+    for (const bridge of [window.electronAPI, window.api]) {
+      if (typeof bridge?.openPath !== "function") continue;
+      try {
+        await bridge.openPath(folder);
+        return;
+      } catch (error) {
+        console.warn("[Stream Image Loader] desktop openPath failed", error);
+      }
+    }
+    await request(true);
+  } catch (error) {
+    window.alert(`Stream Image Loader: ${error.message}`);
+  }
 }
 
 function growToFit(node) {
@@ -192,6 +266,8 @@ app.registerExtension({
       };
 
       this.addWidget("button", "Choose image", null, () => picker.click(), { serialize: false });
+      this.addWidget("button", "Open Input Folder", null, () => { void openInputFolder(this); }, { serialize: false });
+      this.addWidget("button", "Info", null, showInfo, { serialize: false });
       this._streamUpload = upload;
       this.pasteFile = (file) => upload(file);
       this.pasteFiles = (files) => {
