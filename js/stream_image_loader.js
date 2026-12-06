@@ -246,6 +246,8 @@ function attachPreview(node) {
   node.addDOMWidget(PREVIEW_WIDGET, PREVIEW_WIDGET, element, {
     serialize: false,
     margin: 0,
+    // Classic canvas renders node.imgs itself; keep this DOM preview for Nodes 2.0.
+    surfaces: { canvas: "never", vueNode: "shown", panel: "never" },
     getMinHeight: () => PREVIEW_MIN_HEIGHT,
     getHeight: () => "100%",
   });
