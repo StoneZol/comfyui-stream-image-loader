@@ -1,6 +1,7 @@
 """Uploads bypass ComfyUI's /upload/image endpoint, which writes to input/."""
 
 import io
+import logging
 import re
 from datetime import datetime
 from pathlib import Path
@@ -10,10 +11,12 @@ from aiohttp import web
 from PIL import Image, UnidentifiedImageError
 from server import PromptServer
 
-from .store import MAX_UPLOAD, put
+from .store import MAX_UPLOAD, get, put
+from .nodes import _saved_path
 
 _SAFE = re.compile(r"[^\w .()-]+", re.UNICODE)
 _TOKEN = re.compile(r"\{(date|time|datetime|name|stem|ext|counter)(?::([^{}]*))?\}")
+_logger = logging.getLogger(__name__)
 
 
 def _part(value: str) -> str:
@@ -105,9 +108,44 @@ async def upload(request):
                 return web.json_response({"error": "Image exceeds 64 megapixels"}, status=400)
             image.verify()
         if fields.get("save") == "true":
-            ref = "file:" + _save(data, name, fields.get("pattern") or "{date}/{stem}_{counter}")
+            relative = _save(data, name, fields.get("pattern") or "{date}/{stem}_{counter}")
+            ref = "file:" + relative
+            asset_manager = getattr(PromptServer.instance, "asset_manager", None)
+            if asset_manager is not None:
+                try:
+                    asset_manager.register_upload(
+                        abs_path=str(_saved_path(relative)),
+                        name=Path(relative).name,
+                        upload_type="input",
+                        subfolder=Path(relative).parent.as_posix() if "/" in relative else "",
+                        content_written=True,
+                    )
+                except Exception:
+                    _logger.exception("Could not register uploaded image in Assets: %s", relative)
         else:
             ref = "memory:" + put(data)
         return web.json_response({"ref": ref, "name": Path(name).name})
     except (ValueError, UnidentifiedImageError, OSError) as exc:
         return web.json_response({"error": str(exc)}, status=400)
+
+
+@PromptServer.instance.routes.get("/stream_image_loader/preview")
+async def preview(request):
+    ref = request.query.get("ref", "")
+    if ref.startswith("memory:"):
+        data = get(ref[7:])
+        if data is None:
+            return web.Response(status=404, text="Image is no longer in memory")
+    elif ref.startswith("file:"):
+        try:
+            data = _saved_path(ref[5:]).read_bytes()
+        except (ValueError, OSError):
+            return web.Response(status=404, text="Saved image is missing")
+    else:
+        return web.Response(status=400, text="Invalid image reference")
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            media_type = Image.MIME.get(image.format, "application/octet-stream")
+    except (UnidentifiedImageError, OSError):
+        return web.Response(status=400, text="Invalid image")
+    return web.Response(body=data, content_type=media_type, headers={"Cache-Control": "no-store"})
