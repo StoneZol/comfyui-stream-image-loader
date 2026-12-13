@@ -174,7 +174,6 @@ function installDropHandler() {
   if (window.__streamImageLoaderDropInstalled) return;
   window.__streamImageLoaderDropInstalled = true;
   document.addEventListener("drop", async (event) => {
-    console.info("[Stream DnD probe]", { inCanvas: isCanvasDrop(event), domId: event.target?.closest?.("[data-node-id]")?.getAttribute("data-node-id"), nodeId: nodeAtDrop(event)?.id, nodeType: nodeAtDrop(event)?.type, prevented: event.defaultPrevented });
     if (event.defaultPrevented || !isCanvasDrop(event)) return;
     const node = nodeAtDrop(event);
     // Classic canvas nodes go through ComfyUI's native drop handler, which
