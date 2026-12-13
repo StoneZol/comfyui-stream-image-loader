@@ -26,6 +26,10 @@ Saved uploads appear in the input Assets list immediately. With this node select
 
 To make pasted images create this node instead of ComfyUI's **Load Image**, enable **Use Stream Image Loader for pasted images** under **Settings → OTHER → Stream Image Loader**. The setting is off by default and affects image pastes onto the canvas; choosing **Load Image** manually remains available.
 
+Drag an image onto an existing **Stream Image Loader** to replace its image using that node's current storage mode. To make a single image dropped onto empty canvas space create **Stream Image Loader** instead of **Load Image**, enable the separate **Use Stream Image Loader for dropped images** setting in the same section. It is off by default. Images containing workflow metadata still open as workflows; multi-file drops and Alt-drops keep ComfyUI's native behavior.
+
+Dragging an image from ComfyUI's **Assets** panel uses the original asset instead of the browser's preview copy. On empty canvas space, an asset containing workflow metadata opens its workflow; an asset without workflow metadata creates Stream Image Loader when the drop setting is enabled. Dropping either asset directly onto an existing Stream Image Loader replaces its image.
+
 ![ComfyUI setting that creates Stream Image Loader for pasted images](docs/1.0.0/3.png)
 
 **Open Input Folder** opens the selected saved image's subfolder. If the image is in memory or no image is selected, it opens the root `input/` directory. **Info** explains storage modes, filename tokens, and controls inside the node.
