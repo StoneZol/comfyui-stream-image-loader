@@ -10,6 +10,9 @@ let hasWorkflowMetadata = false;
 let nativeWorkflowDrops = 0;
 let created = 0;
 let uploaded = 0;
+let lastUploadedFile;
+let assetFetches = 0;
+let lastInspectedFile;
 let selected = [];
 let extension;
 let hoveredNode = null;
@@ -32,15 +35,25 @@ const window = {
   LiteGraph: { createNode: (type) => {
     assert.equal(type, "StreamImageLoader");
     created += 1;
-    return { type, _streamUpload: () => { uploaded += 1; } };
+    return { type, _streamUpload: (image) => { uploaded += 1; lastUploadedFile = image; } };
   } },
+  location: { href: "http://localhost:8188/" },
 };
 const document = { addEventListener: (name, callback) => listeners.set(name, callback) };
 const path = new URL("../js/stream_image_loader.js", import.meta.url);
 const source = readFileSync(path, "utf8").replace(/^import .*;\r?\n/gm, "");
 new Script(source).runInContext(createContext({
-  app, window, document, Element: class {},
-  getWorkflowDataFromFile: async () => hasWorkflowMetadata ? { workflow: {} } : null,
+  app, window, document, Element: class {}, URL,
+  File: class { constructor(_parts, name, options) { this.name = name; this.type = options.type; } },
+  fetch: async (url) => {
+    assetFetches += 1;
+    assert.equal(url.searchParams.get("preview"), null);
+    return { ok: true, blob: async () => ({ type: "image/png" }) };
+  },
+  getWorkflowDataFromFile: async (image) => {
+    lastInspectedFile = image;
+    return hasWorkflowMetadata ? { workflow: {} } : null;
+  },
 }));
 extension.setup();
 const paste = listeners.get("paste");
@@ -87,13 +100,16 @@ assert.equal(created, 1);
 assert.equal(uploaded, 2);
 assert.equal(input.prevented, true);
 
-function dropEvent({ files = [file], altKey = false, target = canvasTarget } = {}) {
+function dropEvent({ files = [file], altKey = false, target = canvasTarget, assetUrl = null, assetInfo = null } = {}) {
   return {
     target,
     x: 120,
     y: 180,
     altKey,
-    dataTransfer: { files, items: [], types: ["Files"] },
+    dataTransfer: {
+      files, items: [], types: assetUrl ? ["Files", "application/x-comfy-asset-info", "text/uri-list"] : ["Files"],
+      getData: (type) => type === "text/uri-list" ? assetUrl : type === "application/x-comfy-asset-info" ? JSON.stringify(assetInfo) : "",
+    },
     defaultPrevented: false,
     stopped: false,
     preventDefault() { this.defaultPrevented = true; },
@@ -146,5 +162,55 @@ for (const options of [{ altKey: true }, { files: [file, file] }, { target: {} }
   assert.equal(created, 2);
   assert.equal(dragged.defaultPrevented, false);
 }
+
+const assetUrl = "/view?filename=folder%2Foriginal.png&type=input&preview=webp";
+const synthesizedPreview = { type: "image/webp", name: "browser-preview.webp" };
+dropEnabled = true;
+hasWorkflowMetadata = true;
+dragged = dropEvent({ files: [synthesizedPreview], assetUrl });
+await drop(dragged);
+assert.equal(created, 2);
+assert.equal(uploaded, 4);
+assert.equal(nativeWorkflowDrops, 2);
+assert.equal(assetFetches, 1);
+assert.equal(dragged.defaultPrevented, true);
+
+// The Assets API serves the original image at an extensionless content URL.
+dragged = dropEvent({ files: [], assetUrl: "/assets/asset-id/content", assetInfo: { filename: "generated.png" } });
+await drop(dragged);
+assert.equal(created, 2);
+assert.equal(nativeWorkflowDrops, 3);
+assert.equal(assetFetches, 2);
+assert.equal(lastInspectedFile.name, "generated.png");
+assert.equal(lastInspectedFile.type, "image/png");
+assert.equal(dragged.defaultPrevented, true);
+
+hoveredNode = { type: "StreamImageLoader", _streamUpload: (image) => { uploaded += 1; lastUploadedFile = image; } };
+dropEnabled = false;
+dragged = dropEvent({ files: [], assetUrl });
+await drop(dragged);
+assert.equal(created, 2);
+assert.equal(uploaded, 5);
+assert.equal(lastUploadedFile.name, "original.png");
+assert.equal(assetFetches, 3);
+assert.equal(nativeWorkflowDrops, 3);
+hasWorkflowMetadata = false;
+
+hoveredNode = null;
+dropEnabled = true;
+dragged = dropEvent({ files: [], assetUrl });
+await drop(dragged);
+assert.equal(created, 3);
+assert.equal(uploaded, 6);
+assert.equal(lastUploadedFile.name, "original.png");
+assert.equal(assetFetches, 4);
+assert.equal(nativeWorkflowDrops, 3);
+
+dropEnabled = false;
+dragged = dropEvent({ files: [], assetUrl });
+await drop(dragged);
+assert.equal(created, 3);
+assert.equal(assetFetches, 4);
+assert.equal(dragged.defaultPrevented, false);
 
 console.log("Paste and drop behavior passed");

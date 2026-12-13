@@ -3,6 +3,7 @@ import { api } from "../../scripts/api.js";
 import { getWorkflowDataFromFile } from "../../scripts/metadata/parser.js";
 
 const NODE = "StreamImageLoader";
+const ASSET_DRAG_TYPE = "application/x-comfy-asset-info";
 const REPLACE_PASTE_SETTING = "StreamImageLoader.ReplacePastedImages";
 const REPLACE_DROP_SETTING = "StreamImageLoader.ReplaceDroppedImages";
 const PREVIEW_WIDGET = "stream_image_preview";
@@ -61,6 +62,40 @@ function droppedImage(event) {
     }
   }
   return null;
+}
+
+function assetImageUrl(event) {
+  if (!event.dataTransfer?.types?.includes(ASSET_DRAG_TYPE)) return null;
+  let assetInfo;
+  try {
+    assetInfo = JSON.parse(event.dataTransfer.getData(ASSET_DRAG_TYPE));
+  } catch {
+    assetInfo = null;
+  }
+  const uri = event.dataTransfer.getData("text/uri-list")
+    .split(/\r?\n/).find((line) => line && !line.startsWith("#"));
+  if (!uri) return null;
+  const url = new URL(uri, window.location.href);
+  // ComfyUI's view endpoint can re-encode previews; request the original asset.
+  if (/\/(?:api\/)?view$/.test(url.pathname)) url.searchParams.delete("preview");
+  return { url, name: assetInfo?.filename || assetInfo?.attachment_ref };
+}
+
+async function fetchAssetImage({ url, name: assetName }) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Could not load asset (${response.status})`);
+  const blob = await response.blob();
+  const name = (assetName || url.searchParams.get("filename") || url.pathname.split("/").pop() || "asset.png")
+    .split(/[\\/]/).pop();
+  const inferredType = { png: "image/png", webp: "image/webp", avif: "image/avif" }[name.split(".").pop().toLowerCase()];
+  const type = blob.type?.startsWith("image/") ? blob.type : inferredType || blob.type;
+  const file = new File([blob], name, { type });
+  if (!isImageFile(file)) throw new Error("Dropped asset is not an image");
+  return file;
+}
+
+function showDropError(error) {
+  window.alert(`Stream Image Loader: ${error.message}`);
 }
 
 function isCanvasDrop(event) {
@@ -125,41 +160,61 @@ function installDropHandler() {
   document.addEventListener("dragover", (event) => {
     if (!isCanvasDrop(event)) return;
     if (nodeAtDrop(event)?.type !== NODE) return;
-    if (!event.dataTransfer?.types?.includes("Files")) return;
+    if (!event.dataTransfer?.types?.some((type) => type === "Files" || type === ASSET_DRAG_TYPE)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
   }, true);
   document.addEventListener("drop", async (event) => {
     if (event.defaultPrevented || !isCanvasDrop(event)) return;
-    const file = droppedImage(event);
-    if (!file) return;
+    let assetUrl;
+    try {
+      assetUrl = assetImageUrl(event);
+    } catch (error) {
+      showDropError(error);
+      return;
+    }
+    const file = assetUrl ? null : droppedImage(event);
+    if (!assetUrl && !file) return;
     const node = nodeAtDrop(event);
     if (node?.type === NODE && node._streamUpload) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      void node._streamUpload(file);
+      try {
+        void node._streamUpload(assetUrl ? await fetchAssetImage(assetUrl) : file);
+      } catch (error) {
+        showDropError(error);
+      }
       return;
     }
     if (node || event.altKey || app.canvas?.selectOnly) return;
     if (app.extensionManager?.setting?.get(REPLACE_DROP_SETTING) !== true) return;
     // Let ComfyUI handle multi-file drops and its Alt-drop workflow gesture.
-    if ((event.dataTransfer?.files?.length || 0) !== 1) return;
+    if (!assetUrl && (event.dataTransfer?.files?.length || 0) !== 1) return;
     const position = [event.canvasX, event.canvasY];
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (/\.(?:png|webp|avif)$/i.test(file.name || "")) {
+    let imageFile = file;
+    if (assetUrl) {
+      try {
+        imageFile = await fetchAssetImage(assetUrl);
+      } catch (error) {
+        showDropError(error);
+        return;
+      }
+    }
+    if (["image/png", "image/webp", "image/avif"].includes(imageFile.type)) {
       let metadata;
       try {
-        metadata = await getWorkflowDataFromFile(file);
+        metadata = await getWorkflowDataFromFile(imageFile);
       } catch (error) {
         console.warn("[Stream Image Loader] Could not inspect dropped image metadata", error);
       }
       if (metadata?.workflow || metadata?.prompt || metadata?.parameters || metadata?.templates) {
-        await app.handleFile(file, "file_drop");
+        await app.handleFile(imageFile, "file_drop");
         return;
       }
     }
-    if (!createStreamNodeForFile(file, position)) await app.handleFile(file, "file_drop");
+    if (!createStreamNodeForFile(imageFile, position)) await app.handleFile(imageFile, "file_drop");
   }, true);
 }
 
@@ -238,7 +293,7 @@ function showInfo() {
       <p>Default: <code>{date}/{stem}_{counter}</code>. Prefer <code>{stem}</code> in filenames because the original extension is appended automatically. After changing the pattern, choose the image again to apply it.</p>
       <h3>Controls</h3>
       <p><b>Choose image</b> uploads a file. With this node selected, <b>Ctrl+V</b> pastes an image from the clipboard. Enable <b>Use Stream Image Loader for pasted images</b> under <b>Settings → OTHER → Stream Image Loader</b> to create this node instead of Load Image when pasting onto the canvas.</p>
-      <p>Drop an image onto this node to replace its image. Enable <b>Use Stream Image Loader for dropped images</b> in the same settings section to create this node when dropping one image onto empty canvas space.</p>
+      <p>Drop an image onto this node to replace its image. Enable <b>Use Stream Image Loader for dropped images</b> in the same settings section to create this node when dropping one image without embedded workflow onto empty canvas space. Images with embedded workflows open as workflows.</p>
       <p><b>Open Input Folder</b> opens the saved image's folder. For an in-memory image or an empty node, it opens the root <code>input/</code> folder on the ComfyUI machine.</p>
       <h3>MaskEditor</h3>
       <p>Right-click the node and choose <b>Open in MaskEditor | Image Canvas</b>. ComfyUI saves four editor layers in <code>input/</code>. With memory mode ON, the edited result is copied into memory and the four files are removed when you replace the image in this node.</p>
@@ -483,13 +538,19 @@ app.registerExtension({
       };
       const previousDragOver = this.onDragOver;
       this.onDragOver = (event) =>
-        event.dataTransfer?.types?.includes("Files") || previousDragOver?.call(this, event) || false;
+        event.dataTransfer?.types?.some((type) => type === "Files" || type === ASSET_DRAG_TYPE) || previousDragOver?.call(this, event) || false;
       const previousDragDrop = this.onDragDrop;
-      this.onDragDrop = (event) => {
-        const file = droppedImage(event);
-        if (!file) return previousDragDrop?.call(this, event) || false;
-        void upload(file);
-        return true;
+      this.onDragDrop = async (event) => {
+        try {
+          const assetUrl = assetImageUrl(event);
+          const file = assetUrl ? await fetchAssetImage(assetUrl) : droppedImage(event);
+          if (!file) return previousDragDrop?.call(this, event) || false;
+          void upload(file);
+          return true;
+        } catch (error) {
+          showDropError(error);
+          return true;
+        }
       };
       attachPreview(this);
       picker.addEventListener("change", () => {
