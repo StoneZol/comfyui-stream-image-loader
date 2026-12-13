@@ -1,8 +1,10 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { getWorkflowDataFromFile } from "../../scripts/metadata/parser.js";
 
 const NODE = "StreamImageLoader";
 const REPLACE_PASTE_SETTING = "StreamImageLoader.ReplacePastedImages";
+const REPLACE_DROP_SETTING = "StreamImageLoader.ReplaceDroppedImages";
 const PREVIEW_WIDGET = "stream_image_preview";
 const PREVIEW_MIN_HEIGHT = 228;
 
@@ -45,17 +47,45 @@ function clipboardImage(event) {
   return null;
 }
 
+function isImageFile(file) {
+  return !!file && (file.type?.startsWith("image/") || /\.(?:png|jpe?g|webp|bmp|tiff?|gif)$/i.test(file.name || ""));
+}
+
+function droppedImage(event) {
+  const file = [...(event.dataTransfer?.files || [])].find(isImageFile);
+  if (file) return file;
+  for (const item of event.dataTransfer?.items || []) {
+    if (item.kind === "file" && (item.type?.startsWith("image/") || !item.type)) {
+      const file = item.getAsFile?.();
+      if (isImageFile(file)) return file;
+    }
+  }
+  return null;
+}
+
+function isCanvasDrop(event) {
+  const target = event.target;
+  return !!target && (app.canvasContainer?.contains?.(target) || app.canvas?.canvas?.contains?.(target));
+}
+
+function nodeAtDrop(event) {
+  const canvas = app.canvas;
+  canvas?.adjustMouseEvent?.(event);
+  if (!Number.isFinite(event.canvasX) || !Number.isFinite(event.canvasY)) return null;
+  return canvas.graph?.getNodeOnPos?.(event.canvasX, event.canvasY) || null;
+}
+
 function selectedStreamNode() {
   const selected = Object.values(app.canvas?.selected_nodes || {});
   return selected.length === 1 && selected[0].type === NODE ? selected[0] : null;
 }
 
-function createStreamNodeForPaste(file) {
+function createStreamNodeForFile(file, position) {
   const canvas = app.canvas;
   if (!canvas?.graph || canvas.selectOnly) return false;
   const node = window.LiteGraph?.createNode(NODE);
   if (!node?._streamUpload) return false;
-  node.pos = [...(canvas.graph_mouse || [100, 100])];
+  node.pos = [...(position || canvas.graph_mouse || [100, 100])];
   if (!canvas.graph.add(node)) return false;
   canvas.selectItems?.([node]);
   canvas.graph.change?.();
@@ -83,9 +113,53 @@ function installPasteHandler() {
     // Keep paste into another selected image node under ComfyUI's control.
     const selected = Object.values(app.canvas?.selected_nodes || {});
     if (selected.length === 1 && (selected[0].pasteFile || selected[0].pasteFiles)) return;
-    if (!createStreamNodeForPaste(file)) return;
+    if (!createStreamNodeForFile(file)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+  }, true);
+}
+
+function installDropHandler() {
+  if (window.__streamImageLoaderDropInstalled) return;
+  window.__streamImageLoaderDropInstalled = true;
+  document.addEventListener("dragover", (event) => {
+    if (!isCanvasDrop(event)) return;
+    if (nodeAtDrop(event)?.type !== NODE) return;
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  }, true);
+  document.addEventListener("drop", async (event) => {
+    if (event.defaultPrevented || !isCanvasDrop(event)) return;
+    const file = droppedImage(event);
+    if (!file) return;
+    const node = nodeAtDrop(event);
+    if (node?.type === NODE && node._streamUpload) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void node._streamUpload(file);
+      return;
+    }
+    if (node || event.altKey || app.canvas?.selectOnly) return;
+    if (app.extensionManager?.setting?.get(REPLACE_DROP_SETTING) !== true) return;
+    // Let ComfyUI handle multi-file drops and its Alt-drop workflow gesture.
+    if ((event.dataTransfer?.files?.length || 0) !== 1) return;
+    const position = [event.canvasX, event.canvasY];
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (/\.(?:png|webp|avif)$/i.test(file.name || "")) {
+      let metadata;
+      try {
+        metadata = await getWorkflowDataFromFile(file);
+      } catch (error) {
+        console.warn("[Stream Image Loader] Could not inspect dropped image metadata", error);
+      }
+      if (metadata?.workflow || metadata?.prompt || metadata?.parameters || metadata?.templates) {
+        await app.handleFile(file, "file_drop");
+        return;
+      }
+    }
+    if (!createStreamNodeForFile(file, position)) await app.handleFile(file, "file_drop");
   }, true);
 }
 
@@ -164,6 +238,7 @@ function showInfo() {
       <p>Default: <code>{date}/{stem}_{counter}</code>. Prefer <code>{stem}</code> in filenames because the original extension is appended automatically. After changing the pattern, choose the image again to apply it.</p>
       <h3>Controls</h3>
       <p><b>Choose image</b> uploads a file. With this node selected, <b>Ctrl+V</b> pastes an image from the clipboard. Enable <b>Use Stream Image Loader for pasted images</b> under <b>Settings → OTHER → Stream Image Loader</b> to create this node instead of Load Image when pasting onto the canvas.</p>
+      <p>Drop an image onto this node to replace its image. Enable <b>Use Stream Image Loader for dropped images</b> in the same settings section to create this node when dropping one image onto empty canvas space.</p>
       <p><b>Open Input Folder</b> opens the saved image's folder. For an in-memory image or an empty node, it opens the root <code>input/</code> folder on the ComfyUI machine.</p>
       <h3>MaskEditor</h3>
       <p>Right-click the node and choose <b>Open in MaskEditor | Image Canvas</b>. ComfyUI saves four editor layers in <code>input/</code>. With memory mode ON, the edited result is copied into memory and the four files are removed when you replace the image in this node.</p>
@@ -278,16 +353,27 @@ function updatePreview(node) {
 
 app.registerExtension({
   name: "StreamImageLoader.upload",
-  settings: [{
-    id: REPLACE_PASTE_SETTING,
-    category: ["Stream Image Loader", "General"],
-    name: "Use Stream Image Loader for pasted images",
-    tooltip: "When pasting an image onto the canvas, create Stream Image Loader instead of Load Image.",
-    type: "boolean",
-    defaultValue: false,
-  }],
+  settings: [
+    {
+      id: REPLACE_PASTE_SETTING,
+      category: ["Stream Image Loader", "General", "Paste"],
+      name: "Use Stream Image Loader for pasted images",
+      tooltip: "When pasting an image onto the canvas, create Stream Image Loader instead of Load Image.",
+      type: "boolean",
+      defaultValue: false,
+    },
+    {
+      id: REPLACE_DROP_SETTING,
+      category: ["Stream Image Loader", "General", "Drop"],
+      name: "Use Stream Image Loader for dropped images",
+      tooltip: "When dropping one image onto empty canvas space, create Stream Image Loader instead of Load Image. Drops onto an existing Stream Image Loader always replace its image.",
+      type: "boolean",
+      defaultValue: false,
+    },
+  ],
   setup() {
     installPasteHandler();
+    installDropHandler();
   },
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.name !== NODE) return;
@@ -394,6 +480,16 @@ app.registerExtension({
       this.pasteFiles = (files) => {
         const file = [...files].find((item) => item.type?.startsWith("image/"));
         return file ? upload(file) : undefined;
+      };
+      const previousDragOver = this.onDragOver;
+      this.onDragOver = (event) =>
+        event.dataTransfer?.types?.includes("Files") || previousDragOver?.call(this, event) || false;
+      const previousDragDrop = this.onDragDrop;
+      this.onDragDrop = (event) => {
+        const file = droppedImage(event);
+        if (!file) return previousDragDrop?.call(this, event) || false;
+        void upload(file);
+        return true;
       };
       attachPreview(this);
       picker.addEventListener("change", () => {

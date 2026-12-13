@@ -5,19 +5,27 @@ import { Script, createContext } from "node:vm";
 const listeners = new Map();
 const file = { type: "image/png", name: "clipboard.png" };
 let enabled = false;
+let dropEnabled = false;
+let hasWorkflowMetadata = false;
+let nativeWorkflowDrops = 0;
 let created = 0;
 let uploaded = 0;
 let selected = [];
 let extension;
-const graph = { add: (node) => node, change: () => {} };
+let hoveredNode = null;
+const canvasTarget = {};
+const graph = { add: (node) => node, change: () => {}, getNodeOnPos: () => hoveredNode };
 const app = {
+  canvasContainer: { contains: (target) => target === canvasTarget },
   canvas: {
     graph,
     graph_mouse: [42, 84],
     selected_nodes: {},
     selectItems: (nodes) => { selected = nodes; },
+    adjustMouseEvent: (event) => { event.canvasX = event.x; event.canvasY = event.y; },
   },
-  extensionManager: { setting: { get: () => enabled } },
+  extensionManager: { setting: { get: (id) => id.endsWith("ReplaceDroppedImages") ? dropEnabled : enabled } },
+  handleFile: async (_file, source) => { assert.equal(source, "file_drop"); nativeWorkflowDrops += 1; },
   registerExtension: (value) => { extension = value; },
 };
 const window = {
@@ -30,11 +38,16 @@ const window = {
 const document = { addEventListener: (name, callback) => listeners.set(name, callback) };
 const path = new URL("../js/stream_image_loader.js", import.meta.url);
 const source = readFileSync(path, "utf8").replace(/^import .*;\r?\n/gm, "");
-new Script(source).runInContext(createContext({ app, window, document, Element: class {} }));
+new Script(source).runInContext(createContext({
+  app, window, document, Element: class {},
+  getWorkflowDataFromFile: async () => hasWorkflowMetadata ? { workflow: {} } : null,
+}));
 extension.setup();
 const paste = listeners.get("paste");
 assert.equal(extension.settings[0].defaultValue, false);
-assert.deepEqual(Array.from(extension.settings[0].category), ["Stream Image Loader", "General"]);
+assert.deepEqual(Array.from(extension.settings[0].category), ["Stream Image Loader", "General", "Paste"]);
+assert.equal(extension.settings[1].defaultValue, false);
+assert.deepEqual(Array.from(extension.settings[1].category), ["Stream Image Loader", "General", "Drop"]);
 
 function event() {
   return {
@@ -74,4 +87,64 @@ assert.equal(created, 1);
 assert.equal(uploaded, 2);
 assert.equal(input.prevented, true);
 
-console.log("Paste setting and selected-node behavior passed");
+function dropEvent({ files = [file], altKey = false, target = canvasTarget } = {}) {
+  return {
+    target,
+    x: 120,
+    y: 180,
+    altKey,
+    dataTransfer: { files, items: [], types: ["Files"] },
+    defaultPrevented: false,
+    stopped: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopImmediatePropagation() { this.stopped = true; },
+  };
+}
+
+const drop = listeners.get("drop");
+let dragged = dropEvent();
+await drop(dragged);
+assert.equal(created, 1);
+assert.equal(dragged.defaultPrevented, false);
+
+dropEnabled = true;
+dragged = dropEvent();
+await drop(dragged);
+assert.equal(created, 2);
+assert.equal(uploaded, 3);
+assert.deepEqual(Array.from(selected[0].pos), [120, 180]);
+assert.equal(dragged.defaultPrevented, true);
+assert.equal(dragged.stopped, true);
+
+hasWorkflowMetadata = true;
+dragged = dropEvent();
+await drop(dragged);
+assert.equal(created, 2);
+assert.equal(nativeWorkflowDrops, 1);
+assert.equal(dragged.defaultPrevented, true);
+hasWorkflowMetadata = false;
+
+hoveredNode = { type: "StreamImageLoader", _streamUpload: () => { uploaded += 1; } };
+dropEnabled = false;
+dragged = dropEvent();
+await drop(dragged);
+assert.equal(created, 2);
+assert.equal(uploaded, 4);
+assert.equal(dragged.defaultPrevented, true);
+
+hoveredNode = { type: "LoadImage" };
+dropEnabled = true;
+dragged = dropEvent();
+await drop(dragged);
+assert.equal(created, 2);
+assert.equal(dragged.defaultPrevented, false);
+
+hoveredNode = null;
+for (const options of [{ altKey: true }, { files: [file, file] }, { target: {} }]) {
+  dragged = dropEvent(options);
+  await drop(dragged);
+  assert.equal(created, 2);
+  assert.equal(dragged.defaultPrevented, false);
+}
+
+console.log("Paste and drop behavior passed");
