@@ -105,9 +105,25 @@ function isCanvasDrop(event) {
 
 function nodeAtDrop(event) {
   const canvas = app.canvas;
+  const domNodeId = event.target?.closest?.("[data-node-id]")?.getAttribute("data-node-id");
+  if (domNodeId != null) {
+    return canvas?.graph?._nodes?.find((node) => String(node.id) === domNodeId) || null;
+  }
   canvas?.adjustMouseEvent?.(event);
   if (!Number.isFinite(event.canvasX) || !Number.isFinite(event.canvasY)) return null;
   return canvas.graph?.getNodeOnPos?.(event.canvasX, event.canvasY) || null;
+}
+
+function clearDragOverNode() {
+  if (!app.dragOverNode) return;
+  app.dragOverNode = null;
+  app.canvas?.setDirty?.(false, true);
+}
+
+function clearDomNodeDragHighlight(event) {
+  // Nodes 2.0 keeps its drop highlight in a Vue-local flag. A document-level
+  // drop can bypass the node's own drop handler, so trigger its dragleave.
+  event.target?.closest?.("[data-node-id]")?.dispatchEvent(new Event("dragleave"));
 }
 
 function selectedStreamNode() {
@@ -157,15 +173,13 @@ function installPasteHandler() {
 function installDropHandler() {
   if (window.__streamImageLoaderDropInstalled) return;
   window.__streamImageLoaderDropInstalled = true;
-  document.addEventListener("dragover", (event) => {
-    if (!isCanvasDrop(event)) return;
-    if (nodeAtDrop(event)?.type !== NODE) return;
-    if (!event.dataTransfer?.types?.some((type) => type === "Files" || type === ASSET_DRAG_TYPE)) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-  }, true);
   document.addEventListener("drop", async (event) => {
+    console.info("[Stream DnD probe]", { inCanvas: isCanvasDrop(event), domId: event.target?.closest?.("[data-node-id]")?.getAttribute("data-node-id"), nodeId: nodeAtDrop(event)?.id, nodeType: nodeAtDrop(event)?.type, prevented: event.defaultPrevented });
     if (event.defaultPrevented || !isCanvasDrop(event)) return;
+    const node = nodeAtDrop(event);
+    // Classic canvas nodes go through ComfyUI's native drop handler, which
+    // clears dragOverNode before calling our onDragDrop callback.
+    if (node && !event.target?.closest?.("[data-node-id]")) return;
     let assetUrl;
     try {
       assetUrl = assetImageUrl(event);
@@ -175,10 +189,10 @@ function installDropHandler() {
     }
     const file = assetUrl ? null : droppedImage(event);
     if (!assetUrl && !file) return;
-    const node = nodeAtDrop(event);
     if (node?.type === NODE && node._streamUpload) {
       event.preventDefault();
-      event.stopImmediatePropagation();
+      clearDragOverNode();
+      clearDomNodeDragHighlight(event);
       try {
         void node._streamUpload(assetUrl ? await fetchAssetImage(assetUrl) : file);
       } catch (error) {
@@ -192,7 +206,7 @@ function installDropHandler() {
     if (!assetUrl && (event.dataTransfer?.files?.length || 0) !== 1) return;
     const position = [event.canvasX, event.canvasY];
     event.preventDefault();
-    event.stopImmediatePropagation();
+    clearDragOverNode();
     let imageFile = file;
     if (assetUrl) {
       try {

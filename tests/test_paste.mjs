@@ -17,15 +17,20 @@ let selected = [];
 let extension;
 let hoveredNode = null;
 const canvasTarget = {};
-const graph = { add: (node) => node, change: () => {}, getNodeOnPos: () => hoveredNode };
+let dragLeaves = 0;
+const domNodeElement = { getAttribute: () => "1", dispatchEvent: (event) => { assert.equal(event.type, "dragleave"); dragLeaves += 1; } };
+const domTarget = { closest: (selector) => selector === "[data-node-id]" ? domNodeElement : null };
+const graph = { _nodes: [], add: (node) => node, change: () => {}, getNodeOnPos: () => hoveredNode };
+let redraws = 0;
 const app = {
-  canvasContainer: { contains: (target) => target === canvasTarget },
+  canvasContainer: { contains: (target) => target === canvasTarget || target === domTarget },
   canvas: {
     graph,
     graph_mouse: [42, 84],
     selected_nodes: {},
     selectItems: (nodes) => { selected = nodes; },
     adjustMouseEvent: (event) => { event.canvasX = event.x; event.canvasY = event.y; },
+    setDirty: () => { redraws += 1; },
   },
   extensionManager: { setting: { get: (id) => id.endsWith("ReplaceDroppedImages") ? dropEnabled : enabled } },
   handleFile: async (_file, source) => { assert.equal(source, "file_drop"); nativeWorkflowDrops += 1; },
@@ -43,7 +48,7 @@ const document = { addEventListener: (name, callback) => listeners.set(name, cal
 const path = new URL("../js/stream_image_loader.js", import.meta.url);
 const source = readFileSync(path, "utf8").replace(/^import .*;\r?\n/gm, "");
 new Script(source).runInContext(createContext({
-  app, window, document, Element: class {}, URL,
+  app, window, document, Element: class {}, Event: class { constructor(type) { this.type = type; } }, URL,
   File: class { constructor(_parts, name, options) { this.name = name; this.type = options.type; } },
   fetch: async (url) => {
     assetFetches += 1;
@@ -130,7 +135,7 @@ assert.equal(created, 2);
 assert.equal(uploaded, 3);
 assert.deepEqual(Array.from(selected[0].pos), [120, 180]);
 assert.equal(dragged.defaultPrevented, true);
-assert.equal(dragged.stopped, true);
+assert.equal(dragged.stopped, false);
 
 hasWorkflowMetadata = true;
 dragged = dropEvent();
@@ -140,13 +145,23 @@ assert.equal(nativeWorkflowDrops, 1);
 assert.equal(dragged.defaultPrevented, true);
 hasWorkflowMetadata = false;
 
-hoveredNode = { type: "StreamImageLoader", _streamUpload: () => { uploaded += 1; } };
+hoveredNode = { id: 1, type: "StreamImageLoader", _streamUpload: () => { uploaded += 1; } };
+graph._nodes = [hoveredNode];
 dropEnabled = false;
 dragged = dropEvent();
 await drop(dragged);
 assert.equal(created, 2);
+assert.equal(uploaded, 3);
+assert.equal(dragged.defaultPrevented, false);
+app.dragOverNode = hoveredNode;
+dragged = dropEvent({ target: domTarget });
+await drop(dragged);
 assert.equal(uploaded, 4);
 assert.equal(dragged.defaultPrevented, true);
+assert.equal(dragged.stopped, false);
+assert.equal(app.dragOverNode, null);
+assert.equal(redraws, 1);
+assert.equal(dragLeaves, 1);
 
 hoveredNode = { type: "LoadImage" };
 dropEnabled = true;
@@ -186,14 +201,17 @@ assert.equal(lastInspectedFile.type, "image/png");
 assert.equal(dragged.defaultPrevented, true);
 
 hoveredNode = { type: "StreamImageLoader", _streamUpload: (image) => { uploaded += 1; lastUploadedFile = image; } };
+hoveredNode.id = 1;
+graph._nodes = [hoveredNode];
 dropEnabled = false;
-dragged = dropEvent({ files: [], assetUrl });
+dragged = dropEvent({ files: [], assetUrl, target: domTarget });
 await drop(dragged);
 assert.equal(created, 2);
 assert.equal(uploaded, 5);
 assert.equal(lastUploadedFile.name, "original.png");
 assert.equal(assetFetches, 3);
 assert.equal(nativeWorkflowDrops, 3);
+assert.equal(dragLeaves, 2);
 hasWorkflowMetadata = false;
 
 hoveredNode = null;
