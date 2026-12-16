@@ -68,9 +68,9 @@ class LoaderTests(unittest.TestCase):
         saved = self.routes._save(data, "meta.png", "meta/{stem}")
         for ref in ("memory:" + self.store.put(data), "file:" + saved):
             _, _, meta = self.nodes.StreamImageLoader().load_image(ref.startswith("memory:"), "", ref)
-            self.assertEqual(meta["prompt"]["7"]["inputs"]["seed"], 123)
-            self.assertEqual(meta["extra_pnginfo"]["workflow"]["nodes"][0]["id"], 7)
-            self.assertEqual(meta["text"]["parameters"], "original prompt, steps: 25")
+            self.assertEqual(meta["prompt"], '{"7":{"inputs":{"seed":123}}}')
+            self.assertEqual(meta["workflow"], '{"nodes":[{"id":7}]}')
+            self.assertEqual(meta["parameters"], "original prompt, steps: 25")
 
     def test_exif_and_invalid_prompt(self):
         exif = Image.Exif()
@@ -80,10 +80,12 @@ class LoaderTests(unittest.TestCase):
         Image.new("RGB", (4, 3)).save(buf, "JPEG", exif=exif)
         ref = "memory:" + self.store.put(buf.getvalue())
         _, _, meta = self.nodes.StreamImageLoader().load_image(True, "", ref)
-        self.assertIsNone(meta["prompt"])
-        self.assertEqual(meta["text"]["prompt"], "broken")
-        self.assertEqual(meta["extra_pnginfo"]["workflow"], {"nodes": []})
-        self.assertTrue(meta["exif_base64"])
+        self.assertEqual(meta, {})
+        buf = io.BytesIO()
+        Image.new("RGB", (4, 3)).save(buf, "WEBP", exif=exif)
+        ref = "memory:" + self.store.put(buf.getvalue())
+        _, _, meta = self.nodes.StreamImageLoader().load_image(True, "", ref)
+        self.assertEqual(meta, {"prompt": "broken", "workflow": '{"nodes":[]}'})
 
     def test_saved_names_are_unique_and_reusable(self):
         data = self.image_bytes()

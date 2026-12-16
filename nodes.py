@@ -16,7 +16,7 @@ from .store import get, source_of
 class StreamImageLoader:
     CATEGORY = "image"
     FUNCTION = "load_image"
-    RETURN_TYPES = ("IMAGE", "MASK", "METADATA")
+    RETURN_TYPES = ("IMAGE", "MASK", "DICT")
     RETURN_NAMES = ("image", "mask", "metadata")
     DESCRIPTION = "Upload an image in memory, or save it under input/ with a filename pattern."
 
@@ -61,7 +61,7 @@ class StreamImageLoader:
 
         images, masks = [], []
         with Image.open(source) as image:
-            metadata = read_metadata(image)
+            metadata = read_metadata(image, source)
             dimensions = None
             for frame in ImageSequence.Iterator(image):
                 frame = ImageOps.exif_transpose(frame)

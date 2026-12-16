@@ -1,20 +1,12 @@
 # Stream Image Loader
 
-ComfyUI image loader with `IMAGE`, `MASK` and `METADATA` outputs. Its `keep_in_memory` switch is **on by default**. Use **Choose image** to upload; this path does not write the file to ComfyUI's `input/` directory.
+ComfyUI image loader with `IMAGE`, `MASK` and `DICT` outputs. Its `keep_in_memory` switch is **on by default**. Use **Choose image** to upload; this path does not write the file to ComfyUI's `input/` directory.
 
 ## Source metadata
 
-The optional third output (`metadata`, type `METADATA`) carries one dictionary per source file, shared across frames. Connect it directly to a compatible metadata input. Image processing nodes only need the image connection. Saving the source metadata requires a saver that explicitly accepts it.
+The third output (metadata, type DICT) is a flat object matching the ComfyUI frontend image parser. Read prompt and workflow directly at the top level. Their values remain JSON strings. Parse them only when you need to inspect the graph.
 
-| Key | Contents |
-| --- | --- |
-| `format` | Pillow source format, such as PNG or JPEG |
-| `prompt` | Decoded ComfyUI prompt dictionary, or null |
-| `extra_pnginfo` | Other fields, including `workflow` when present. JSON values are decoded. |
-| `text` | Original PNG text and recognized ComfyUI EXIF fields as strings, including malformed JSON |
-| `exif_base64` | Original EXIF bytes encoded as Base64, or null |
-
-Both storage modes read the active source before EXIF orientation correction. After a MaskEditor edit the active source is the edited file, which may lack the original tags. Files without embedded text return empty text dictionaries. This output can contain private workflow and EXIF information.
+PNG returns UTF-8 tEXt, iTXt and comf fields, including parameters and custom fields. WebP and AVIF return recognized prompt and workflow fields. Missing metadata and unsupported types (including JPEG) return an empty dictionary. The backend reads the active source in memory or on disk. MaskEditor replacements can lack the original tags. No workflow data is injected into the current generation.
 
 ## What the switch does
 

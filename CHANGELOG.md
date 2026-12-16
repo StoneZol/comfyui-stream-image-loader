@@ -2,7 +2,7 @@
 
 ## 1.2.0 - 2026-12-16
 
-- Added a third output for source metadata from memory and disk uploads. Existing image and mask sockets keep their positions.
+- Added a native DICT output for flat ComfyUI source metadata from memory and disk uploads. Existing image and mask sockets keep their positions.
 
 ## 1.1.0 - 2026-12-13
 
