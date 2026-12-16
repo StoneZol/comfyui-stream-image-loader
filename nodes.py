@@ -9,14 +9,15 @@ import numpy as np
 import torch
 from PIL import Image, ImageOps, ImageSequence
 
+from .metadata import read_metadata
 from .store import get, source_of
 
 
 class StreamImageLoader:
     CATEGORY = "image"
     FUNCTION = "load_image"
-    RETURN_TYPES = ("IMAGE", "MASK")
-    RETURN_NAMES = ("image", "mask")
+    RETURN_TYPES = ("IMAGE", "MASK", "METADATA")
+    RETURN_NAMES = ("image", "mask", "metadata")
     DESCRIPTION = "Upload an image in memory, or save it under input/ with a filename pattern."
 
     @classmethod
@@ -60,6 +61,7 @@ class StreamImageLoader:
 
         images, masks = [], []
         with Image.open(source) as image:
+            metadata = read_metadata(image)
             dimensions = None
             for frame in ImageSequence.Iterator(image):
                 frame = ImageOps.exif_transpose(frame)
@@ -76,7 +78,7 @@ class StreamImageLoader:
                     masks.append(torch.zeros((1, 64, 64), dtype=torch.float32))
         if not images:
             raise ValueError("Image contains no supported frames")
-        return torch.cat(images), torch.cat(masks)
+        return torch.cat(images), torch.cat(masks), metadata
 
 
 def _effective_ref(keep_in_memory: bool, image_ref: str, image: str) -> str:

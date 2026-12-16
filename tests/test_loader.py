@@ -50,11 +50,40 @@ class LoaderTests(unittest.TestCase):
         data = self.image_bytes()
         before = set(Path(self.temp.name).rglob("*"))
         ref = "memory:" + self.store.put(data)
-        image, mask = self.nodes.StreamImageLoader().load_image(True, "", ref)
+        image, mask, _ = self.nodes.StreamImageLoader().load_image(True, "", ref)
         self.assertEqual(tuple(image.shape), (1, 3, 4, 3))
         self.assertEqual(tuple(mask.shape), (1, 3, 4))
         self.assertAlmostEqual(mask[0, 0, 0].item(), 1 - 128 / 255, places=5)
         self.assertEqual(set(Path(self.temp.name).rglob("*")), before)
+
+    def test_source_metadata_in_both_modes(self):
+        from PIL.PngImagePlugin import PngInfo
+        info = PngInfo()
+        info.add_text("prompt", '{"7":{"inputs":{"seed":123}}}')
+        info.add_itxt("workflow", '{"nodes":[{"id":7}]}')
+        info.add_text("parameters", "original prompt, steps: 25")
+        buf = io.BytesIO()
+        Image.new("RGB", (4, 3)).save(buf, "PNG", pnginfo=info)
+        data = buf.getvalue()
+        saved = self.routes._save(data, "meta.png", "meta/{stem}")
+        for ref in ("memory:" + self.store.put(data), "file:" + saved):
+            _, _, meta = self.nodes.StreamImageLoader().load_image(ref.startswith("memory:"), "", ref)
+            self.assertEqual(meta["prompt"]["7"]["inputs"]["seed"], 123)
+            self.assertEqual(meta["extra_pnginfo"]["workflow"]["nodes"][0]["id"], 7)
+            self.assertEqual(meta["text"]["parameters"], "original prompt, steps: 25")
+
+    def test_exif_and_invalid_prompt(self):
+        exif = Image.Exif()
+        exif[0x0110] = "prompt:broken"
+        exif[0x010F] = 'workflow:{"nodes":[]}'
+        buf = io.BytesIO()
+        Image.new("RGB", (4, 3)).save(buf, "JPEG", exif=exif)
+        ref = "memory:" + self.store.put(buf.getvalue())
+        _, _, meta = self.nodes.StreamImageLoader().load_image(True, "", ref)
+        self.assertIsNone(meta["prompt"])
+        self.assertEqual(meta["text"]["prompt"], "broken")
+        self.assertEqual(meta["extra_pnginfo"]["workflow"], {"nodes": []})
+        self.assertTrue(meta["exif_base64"])
 
     def test_saved_names_are_unique_and_reusable(self):
         data = self.image_bytes()
@@ -62,7 +91,7 @@ class LoaderTests(unittest.TestCase):
         second = self.routes._save(data, "photo.png", "edits/{stem}_{counter}")
         self.assertNotEqual(first, second)
         self.assertEqual((Path(self.temp.name) / first).read_bytes(), data)
-        image, _ = self.nodes.StreamImageLoader().load_image(False, "", "file:" + first)
+        image, _, _ = self.nodes.StreamImageLoader().load_image(False, "", "file:" + first)
         self.assertEqual(tuple(image.shape), (1, 3, 4, 3))
 
     def test_saved_path_cannot_escape_input(self):
@@ -116,13 +145,13 @@ class LoaderTests(unittest.TestCase):
         annotated = relative + " [input]"
         self.assertEqual(self.nodes.StreamImageLoader.IS_CHANGED(True, "", original_ref, annotated), "file:" + relative)
         self.assertTrue(self.nodes.StreamImageLoader.VALIDATE_INPUTS(False, "", original_ref, annotated))
-        image, mask = self.nodes.StreamImageLoader().load_image(False, "", original_ref, annotated)
+        image, mask, _ = self.nodes.StreamImageLoader().load_image(False, "", original_ref, annotated)
         self.assertEqual(tuple(image.shape), (1, 3, 4, 3))
         self.assertAlmostEqual(mask[0, 0, 0].item(), 1 - 128 / 255, places=5)
         self.assertAlmostEqual(image[0, 0, 0, 0].item(), 1.0, places=5)
 
         nested = self.routes._save(self.image_bytes(), relative, "clipspace/{name}")
-        _, nested_mask = self.nodes.StreamImageLoader().load_image(False, "", original_ref, nested)
+        _, nested_mask, _ = self.nodes.StreamImageLoader().load_image(False, "", original_ref, nested)
         self.assertAlmostEqual(nested_mask[0, 0, 0].item(), 1 - 128 / 255, places=5)
 
     def test_mask_editor_adoption_and_cleanup(self):
@@ -149,7 +178,7 @@ class LoaderTests(unittest.TestCase):
         ref = response["ref"]
         self.assertTrue(ref.startswith("memory:"))
         self.assertEqual(self.nodes.StreamImageLoader.IS_CHANGED(True, "", ref, names[-1] + " [input]"), ref)
-        image, mask = self.nodes.StreamImageLoader().load_image(True, "", ref, names[-1] + " [input]")
+        image, mask, _ = self.nodes.StreamImageLoader().load_image(True, "", ref, names[-1] + " [input]")
         self.assertEqual(tuple(image.shape), (1, 3, 4, 3))
         self.assertAlmostEqual(mask[0, 0, 0].item(), 1 - 128 / 255, places=5)
 
@@ -158,7 +187,7 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(response["deleted"], 4)
         self.assertTrue(all(not (root / name).exists() for name in names))
         self.assertTrue(unrelated.exists())
-        _, mask = self.nodes.StreamImageLoader().load_image(True, "", ref, "")
+        _, mask, _ = self.nodes.StreamImageLoader().load_image(True, "", ref, "")
         self.assertAlmostEqual(mask[0, 0, 0].item(), 1 - 128 / 255, places=5)
 
         class InvalidRequest:
